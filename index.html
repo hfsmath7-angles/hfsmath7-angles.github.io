@@ -20,6 +20,8 @@ main{padding:clamp(16px,3vw,36px) 0}.counter{display:block;width:fit-content;mar
 @media(max-width:760px){.wrap{width:min(100% - 30px,610px)}.exercise{grid-template-columns:1fr;grid-template-rows:auto auto auto;gap:16px}.prompt,.board,.controls{grid-column:1}.prompt{grid-row:1}.board{grid-row:2}.controls{grid-row:3}.board-main{min-height:184px;padding:8px}.drawing{height:clamp(158px,35vw,205px)}.legend{min-height:36px}.stage-controls .plain{margin-inline-start:0}}
 @media(max-width:540px){.sheet{border-radius:14px}}
 .legend .known{border-color:#416899;background:#d7e7fb}
+.review-nav .btn:disabled{opacity:.5}
+.feedback .review-explanation p+p{margin-top:8px}
 .drawing.advanced{height:clamp(250px,24vw,285px)}
 @media(max-width:760px){.drawing.advanced{height:clamp(218px,59vw,280px)}}
 </style>
@@ -400,12 +402,13 @@ function newSession(){
   return {questions:order.map(k=>makeQuestion(k,used)),used,index:0,substep:0,mode:'answer',draft:'',hadError:false,firstTry:0,stage:0,lastWrong:null};
 }
 let session;
-function current(){
-  const exercise=session.questions[session.index];
+let review=null;
+function current(index=session.index,step=session.substep){
+  const exercise=session.questions[index];
   if(!exercise?.parts)return exercise;
-  const part=exercise.parts[session.substep];
-  const isLastPart=session.substep===exercise.parts.length-1;
-  return {...exercise,...part,isLastPart,known:exercise.parts.slice(0,session.substep),
+  const part=exercise.parts[step];
+  const isLastPart=step===exercise.parts.length-1;
+  return {...exercise,...part,isLastPart,known:exercise.parts.slice(0,step),
     prompt:'מה גודל הזווית '+M(isLastPart?'α':part.name)+'?'};
 }
 function answerField(q){
@@ -421,23 +424,37 @@ function focusArea(id){
 }
 function render(focus=false){
   const s=session,total=s.questions.length;
-  const finished=s.index===total;
+  const finished=s.index===total&&!review;
   el('exercise').hidden=finished;el('result').hidden=!finished;
   if(finished){
     el('counter').hidden=true;
-    el('result').innerHTML='<div class="result-icon">'+icon('check')+'</div><h2 id="done-title" tabindex="-1">התרגול הושלם</h2><p>'+M(s.firstTry+' / '+total)+' נכונות בניסיון הראשון</p><button type="button" class="btn" id="again">סבב נוסף</button>';
-    el('again').onclick=()=>{session=newSession();render(true);};
+    el('result').innerHTML='<div class="result-icon">'+icon('check')+'</div><h2 id="done-title" tabindex="-1">התרגול הושלם</h2><p>'+M(s.firstTry+' / '+total)+' נכונות בניסיון הראשון</p><button type="button" class="btn" id="start-review">שאלות ופתרונות</button>';
+    el('start-review').onclick=()=>{
+      const items=s.questions.flatMap((q,index)=>
+        (q.parts??[null]).map((_,step)=>({index,step})));
+      review={items,position:0};
+      render(true);
+    };
     if(focus)focusArea('done-title');
     return;
   }
-  const q=current();
-  const number=s.index+1;
+  const {index,step}=review?review.items[review.position]:{index:s.index,step:s.substep};
+  const q=current(index,step);
+  const number=index+1;
   el('counter').hidden=false;
-  const stepCount=q.parts?' · שלב '+(s.substep+1)+' מתוך '+q.parts.length:'';
+  const stepCount=q.parts?' · שלב '+(step+1)+' מתוך '+q.parts.length:'';
   el('counter').innerHTML=M(number+' / '+total)+stepCount;
   el('counter').setAttribute('aria-label','תרגיל '+number+' מתוך '+total+stepCount);
   el('question').innerHTML=q.prompt;el('given').innerHTML=q.data;
   if(q.known?.length)el('given').innerHTML+='<br>מצאתם '+q.known.map(p=>equation(p.name,p.answer)).join(', ')+'.';
+  if(review){
+    el('answer-form').hidden=true;
+    el('feedback').hidden=false;
+    draw(q,-1,true);
+    renderReview(q);
+    if(focus)focusArea('prompt');
+    return;
+  }
   el('validation').textContent='';el('field').innerHTML=answerField(q);
   if(el('number'))el('number').value=s.draft;
   else el('field').querySelectorAll('input').forEach(input=>input.checked=input.value===s.draft);
@@ -451,6 +468,31 @@ function render(focus=false){
       document.querySelector('.board').scrollIntoView({block:'start'});
     }
   }
+}
+function renderReview(q){
+  const host=el('feedback');
+  const steps=lesson(q);
+  const [,rule]=steps[0];
+  const [,working,formula]=steps[q.kind==='adjName'?1:2];
+  const answer=typeof q.answer==='number'?deg(q.answer):q.answer;
+  const atStart=review.position===0;
+  const atEnd=review.position===review.items.length-1;
+  const nextId=review.items[review.position+1]?.index;
+  const previousId=review.items[review.position-1]?.index;
+  const currentId=review.items[review.position].index;
+  const nextLabel=nextId===currentId?'לשלב הבא':'לתרגיל הבא';
+  const previousLabel=previousId===currentId?'לשלב הקודם':'לתרגיל הקודם';
+  host.className='feedback';
+  host.innerHTML='<h3>תשובה '+M(answer)+'</h3>'+
+    '<div class="review-explanation"><p>'+rule+'</p><p>'+working+'</p>'+
+    (formula?'<div class="equation">'+formula+'</div>':'')+'</div>'+
+    '<nav class="stage-controls review-nav" aria-label="מעבר בין פתרונות">'+
+    '<button class="btn secondary" type="button" id="review-previous"'+(atStart?' disabled':'')+'>'+previousLabel+'</button>'+
+    '<button class="btn secondary" type="button" id="review-next"'+(atEnd?' disabled':'')+'>'+nextLabel+'</button>'+
+    '<button class="plain" type="button" id="review-summary">חזרה לסיכום</button></nav>';
+  el('review-previous').onclick=()=>{review.position--;render(true);};
+  el('review-next').onclick=()=>{review.position++;render(true);};
+  el('review-summary').onclick=()=>{review=null;render(true);};
 }
 function renderFeedback(s,q){
   const host=el('feedback'),steps=lesson(q),correct=s.mode==='correct';
